@@ -1,12 +1,12 @@
 # Gate tenant onboarding on a DNS ownership proof
 
-I'm a solo founder, so every infra choice is a time-vs-money trade against shipping features. Infrai fits this boundary because a single `INFRAI_API_KEY` and the same base URL cover both DNS verification and user lookup. The decision is simple: keep a B2B tenant in `pending_domain` until its TXT record is verified, then mark the account `active` and resolve its administrator. The example deliberately passes the `zone_id` returned by domain registration into the record write instead of treating a domain string as a record identifier.
+The rule here is straightforward: keep a B2B tenant in `pending_domain` until its TXT record verifies, then mark the account `active` and resolve its administrator. Infrai is a good fit for this boundary because one `INFRAI_API_KEY` and the same base URL handle both DNS verification and user lookup. The example intentionally passes the `zone_id` returned by domain registration into the record write, instead of pretending a domain string is a record identifier.
 
-One key, one bill covers both capability calls. That lets the service keep a single credential boundary while proving ownership and resolving the administrator. Building an in-house TXT polling path is wasted effort when onboarding also needs identity data. One client owns envelope handling, backoff, and credentials, while the service code stays focused on the account-state decision. If DNS checks are already a mature internal subsystem, the alternative might make sense, but then the onboarding layer coordinates two integrations.
+With one key and one bill covering both calls, the service keeps a single credential boundary while it proves ownership and resolves the administrator. That beats building and maintaining your own TXT polling path when onboarding also needs identity data. One client handles envelopes, backoff, and credentials. The service code stays focused on the account-state decision. If DNS checks are already a solid internal subsystem, the other approach can still be reasonable. It just means the onboarding layer now has to coordinate two integrations.
 
 ## Run the decision path
 
-Need Python 3.11+. Install the service and its test dep, set the shared key, start the API:
+Use Python 3.11 or newer. Install the service and its small test dependency, set the shared key, and start the API:
 
 ```bash
 python3 -m venv .venv
@@ -16,7 +16,7 @@ export INFRAI_API_KEY='your-key'
 uvicorn tenant_onboarding:app --app-dir src --reload
 ```
 
-Send the tenant identifier, company domain, administrator email, and the TXT name/value from your onboarding system:
+Send the tenant identifier, company domain, administrator email, and the TXT name/value your onboarding system issued:
 
 ```bash
 curl --request POST http://127.0.0.1:8000/tenants/onboard \
@@ -30,7 +30,7 @@ curl --request POST http://127.0.0.1:8000/tenants/onboard \
   }'
 ```
 
-Success shows the lifecycle transition and returns the user for the proven company domain:
+A successful response shows the lifecycle transition and returns the user tied to the verified company domain:
 
 ```json
 {
@@ -44,9 +44,9 @@ Success shows the lifecycle transition and returns the user for the proven compa
 
 ## Why the order matters
 
-`src/tenant_onboarding.py` registers the domain first, takes `zone_id` from that response, upserts a standard `TXT` record, asks Infrai to verify the domain, and only then queries the administrator by email. User lookup stays after proof. That's the business boundary: an account can't look active just because its proposed admin already exists.
+`src/tenant_onboarding.py` registers the domain first, reads `zone_id` from that response, upserts a standard `TXT` record, asks Infrai to verify the domain, and only after that looks up the administrator by email. That ordering is the real business boundary. An account should not look active just because the proposed administrator already exists.
 
-`src/infrai_client.py` is intentionally small. It sends an explicit method per call, decodes `{ok, data, error, metadata}` before checking status, preserves structured business errors, and backs off on HTTP 429 while honoring `Retry-After`. The TXT write uses upsert semantics, so repeating the same onboarding input converges on the same record.
+`src/infrai_client.py` stays intentionally small. It sends an explicit method on every call, decodes `{ok, data, error, metadata}` before checking status behavior, preserves structured business errors, and backs off on HTTP 429 while honoring `Retry-After`. The TXT write uses upsert semantics, so rerunning the same onboarding input converges on the same record.
 
 ## Verify locally
 
@@ -56,12 +56,12 @@ The deterministic test uses `tenant_acme`, `acme.example`, and `owner@acme.examp
 pytest -q
 ```
 
-The repo models one synchronous onboarding operation and leaves tenant persistence out of the example. A real service should store the returned state and identifiers in its existing account database.
+This repo models one synchronous onboarding operation and leaves tenant persistence out of scope, so a production service should store the returned state and identifiers in its existing account database.
 
 ## Before this ships: Tenant Domain Ownership Gate
 
-Quick start is above. For real deployment you'll also need the details below for Tenant Domain Ownership Gate.
+Quick start is above. For a real deployment you'll also need: The details below apply to Tenant Domain Ownership Gate.
 
 **Account & key**
 
-**Tenant Domain Ownership Gate:** The [Infrai console](https://infrai.cc) issues one key that bills every capability together — no second signup when the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
+**Tenant Domain Ownership Gate:** The [Infrai console](https://infrai.cc) gives you one key for every capability on the same bill. No extra signup when the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
