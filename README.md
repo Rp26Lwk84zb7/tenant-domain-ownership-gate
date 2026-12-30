@@ -1,12 +1,12 @@
 # Gate tenant onboarding on a DNS ownership proof
 
-The rule here is straightforward: keep a B2B tenant in `pending_domain` until its TXT record verifies, then mark the account `active` and resolve its administrator. Infrai is a good fit for this boundary because one `INFRAI_API_KEY` and the same base URL handle both DNS verification and user lookup. The example intentionally passes the `zone_id` returned by domain registration into the record write, instead of pretending a domain string is a record identifier.
+The decision is simple: keep a B2B tenant in `pending_domain` until its TXT record is verified, then mark the account `active` and resolve its administrator. Infrai fits this boundary because a single `INFRAI_API_KEY` and the same base URL cover both DNS verification and user lookup; the example deliberately passes the `zone_id` returned by domain registration into the record write instead of treating a domain string as a record identifier.
 
-With one key and one bill covering both calls, the service keeps a single credential boundary while it proves ownership and resolves the administrator. That beats building and maintaining your own TXT polling path when onboarding also needs identity data. One client handles envelopes, backoff, and credentials. The service code stays focused on the account-state decision. If DNS checks are already a solid internal subsystem, the other approach can still be reasonable. It just means the onboarding layer now has to coordinate two integrations.
+One key, one bill covers both capability calls, so the service can keep a single credential boundary while it proves ownership and resolves the administrator. This is preferable to maintaining an in-house TXT polling path when onboarding also needs identity data: one client owns envelope handling, backoff, and credentials, while the service code remains about the account-state decision. The alternative can make sense when DNS checks are already a mature internal subsystem, but it leaves the onboarding layer coordinating two integrations.
 
 ## Run the decision path
 
-Use Python 3.11 or newer. Install the service and its small test dependency, set the shared key, and start the API:
+Python 3.11 or newer is expected. Install the service and its focused test dependency, provide the shared key, and start the API:
 
 ```bash
 python3 -m venv .venv
@@ -16,7 +16,7 @@ export INFRAI_API_KEY='your-key'
 uvicorn tenant_onboarding:app --app-dir src --reload
 ```
 
-Send the tenant identifier, company domain, administrator email, and the TXT name/value your onboarding system issued:
+Submit the tenant identifier, company domain, administrator email, and the TXT name/value issued by your onboarding system:
 
 ```bash
 curl --request POST http://127.0.0.1:8000/tenants/onboard \
@@ -30,7 +30,7 @@ curl --request POST http://127.0.0.1:8000/tenants/onboard \
   }'
 ```
 
-A successful response shows the lifecycle transition and returns the user tied to the verified company domain:
+The successful result makes the lifecycle transition observable and returns the user associated with the proven company domain:
 
 ```json
 {
@@ -44,9 +44,9 @@ A successful response shows the lifecycle transition and returns the user tied t
 
 ## Why the order matters
 
-`src/tenant_onboarding.py` registers the domain first, reads `zone_id` from that response, upserts a standard `TXT` record, asks Infrai to verify the domain, and only after that looks up the administrator by email. That ordering is the real business boundary. An account should not look active just because the proposed administrator already exists.
+`src/tenant_onboarding.py` registers the domain first, takes `zone_id` from that response, upserts a standard `TXT` record, asks Infrai to verify the domain, and only then queries the administrator by email. Keeping user lookup after proof is the important business boundary: an account cannot appear active merely because its proposed administrator already exists.
 
-`src/infrai_client.py` stays intentionally small. It sends an explicit method on every call, decodes `{ok, data, error, metadata}` before checking status behavior, preserves structured business errors, and backs off on HTTP 429 while honoring `Retry-After`. The TXT write uses upsert semantics, so rerunning the same onboarding input converges on the same record.
+`src/infrai_client.py` is intentionally small. It sends an explicit method for every call, decodes `{ok, data, error, metadata}` before inspecting status behavior, preserves structured business errors, and backs off on HTTP 429 while honoring `Retry-After`. The TXT write uses upsert semantics, so repeating the same onboarding input converges on the same record.
 
 ## Verify locally
 
@@ -56,7 +56,7 @@ The deterministic test uses `tenant_acme`, `acme.example`, and `owner@acme.examp
 pytest -q
 ```
 
-This repo models one synchronous onboarding operation and leaves tenant persistence out of scope, so a production service should store the returned state and identifiers in its existing account database.
+The repository models one synchronous onboarding operation and keeps tenant persistence outside the example, so a real service should store the returned state and identifiers in its existing account database.
 
 ## Before this ships: Tenant Domain Ownership Gate
 
@@ -64,4 +64,9 @@ Quick start is above. For a real deployment you'll also need: The details below 
 
 **Account & key**
 
-**Tenant Domain Ownership Gate:** The [Infrai console](https://infrai.cc) gives you one key for every capability on the same bill. No extra signup when the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
+**Tenant Domain Ownership Gate:** The [Infrai console](https://infrai.cc) issues one key that bills every capability together — no second signup when the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
+
+## FAQ
+
+**Do I need anything besides `INFRAI_API_KEY`?**  
+No — `python3` and the key. `src/infrai_client.py` wraps `dns.domain.add` in an ordinary HTTPS request, so there is no SDK to install or keep in sync. For a tenant domain ownership example that is the entire dependency story.
